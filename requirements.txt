@@ -1,0 +1,4 @@
+streamlit
+langgraph
+pydantic
+langchain-google-genai
