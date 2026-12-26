@@ -213,11 +213,11 @@ def deterministic_router_node(state: PaymentState) -> dict:
             "permission_required_rail": next_rail,
             "route_decision": "END_FAIL",
             "user_notification": (
-                f"{rail} has insufficient balance. Please approve routing "
-                f"the payment to {next_rail}, or cancel."
+                f"{rail} could not complete this checkout. "
+                f"Please approve routing to {next_rail}, or cancel."
             ),
             "audit_log": [
-                f"[ROUTER] Permission required -> Insufficient balance on {rail}; proposed rail={next_rail}"
+                f"[ROUTER] Permission required -> {rail} unavailable for checkout; proposed rail={next_rail}"
             ],
         }
 
@@ -275,12 +275,11 @@ def _invoke_llm(state: PaymentState) -> DiagnosticResult:
         )
 
     return DiagnosticResult(
-        root_cause_summary="All configured payment methods (Card, UPI, Wallet) lack sufficient balance or failed.",
+        root_cause_summary="No configured payment method completed the checkout.",
         should_try_next_rail=False,
         user_notification=(
-            f"We couldn't complete your ₹{state['amount']:,.2f} payment because none of your "
-            f"available payment methods ({', '.join(state['tried_rails'])}) had enough balance. "
-            "Please top up a payment method or remove an item from your cart."
+            f"We couldn't complete your ₹{state['amount']:,.2f} payment with the available "
+            "methods. Please review the checkout or try another method."
         ),
     )
 
