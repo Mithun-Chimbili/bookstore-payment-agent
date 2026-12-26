@@ -174,7 +174,7 @@ def deterministic_router_node(state: PaymentState) -> dict:
         switched = len(state["tried_rails"]) > 1
         msg = (
             f"Payment of ₹{state['amount']:,.2f} succeeded via {rail} "
-            f"(automatically routed after {state['tried_rails'][0]} failed)."
+            f"(customer-approved fallback after {state['tried_rails'][0]} failed)."
             if switched
             else f"Payment of ₹{state['amount']:,.2f} succeeded via {rail}."
         )
