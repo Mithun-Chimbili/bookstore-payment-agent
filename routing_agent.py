@@ -29,6 +29,7 @@ class PaymentState(TypedDict):
     route_decision: Optional[str]
     llm_diagnosis: Optional[str]
     user_notification: Optional[str]
+    permission_required_rail: Optional[RailType]
     audit_log: Annotated[list[str], operator.add]
 
 
@@ -194,17 +195,29 @@ def deterministic_router_node(state: PaymentState) -> dict:
             }
         if next_rail:
             return {
-                "route_decision": "SWITCH_RAIL",
+                "status": "REQUIRES_USER_ACTION",
+                "permission_required_rail": next_rail,
+                "route_decision": "END_FAIL",
+                "user_notification": (
+                    f"Payment on {rail} could not be completed after retries. "
+                    f"Please approve routing to {next_rail}, or cancel."
+                ),
                 "audit_log": [
-                    f"[ROUTER] Deterministic -> Retries exhausted on {rail}; routing to {next_rail}"
+                    f"[ROUTER] Permission required -> Retries exhausted on {rail}; proposed rail={next_rail}"
                 ],
             }
 
     if code == "INSUFFICIENT_FUNDS" and next_rail:
         return {
-            "route_decision": "SWITCH_RAIL",
+            "status": "REQUIRES_USER_ACTION",
+            "permission_required_rail": next_rail,
+            "route_decision": "END_FAIL",
+            "user_notification": (
+                f"{rail} has insufficient balance. Please approve routing "
+                f"the payment to {next_rail}, or cancel."
+            ),
             "audit_log": [
-                f"[ROUTER] Deterministic -> Insufficient balance on {rail}; routing to {next_rail}"
+                f"[ROUTER] Permission required -> Insufficient balance on {rail}; proposed rail={next_rail}"
             ],
         }
 
@@ -257,7 +270,7 @@ def _invoke_llm(state: PaymentState) -> DiagnosticResult:
             should_try_next_rail=True,
             user_notification=(
                 f"Your card network hit a temporary technical issue. "
-                f"We are automatically completing your payment using {next_rail}."
+                f"Permission is required before routing to {next_rail}."
             ),
         )
 
@@ -278,11 +291,13 @@ def llm_diagnose_node(state: PaymentState) -> dict:
 
     if result.should_try_next_rail and next_rail:
         return {
+            "status": "REQUIRES_USER_ACTION",
+            "permission_required_rail": next_rail,
             "llm_diagnosis": result.root_cause_summary,
             "user_notification": result.user_notification,
-            "route_decision": "SWITCH_RAIL",
+            "route_decision": "END_FAIL",
             "audit_log": [
-                f"[LLM_AGENT] Diagnosis: {result.root_cause_summary} -> Routing to {next_rail}"
+                f"[LLM_AGENT] Diagnosis: {result.root_cause_summary} -> Permission required for {next_rail}"
             ],
         }
 
@@ -322,12 +337,9 @@ def build_payment_agent():
             "RETRY_SAME_RAIL": "execute_payment",
             "SWITCH_RAIL": "switch_rail",
             "LLM_DIAGNOSE": "llm_diagnose",
+            "END_FAIL": END,
         },
     )
     builder.add_edge("switch_rail", "execute_payment")
-    builder.add_conditional_edges(
-        "llm_diagnose",
-        lambda s: "switch_rail" if s["route_decision"] == "SWITCH_RAIL" else END,
-        {"switch_rail": "switch_rail", END: END},
-    )
+    builder.add_edge("llm_diagnose", END)
     return builder.compile()

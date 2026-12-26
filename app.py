@@ -21,13 +21,51 @@ if "orders" not in st.session_state:
     st.session_state.orders = []
 if "agent" not in st.session_state:
     st.session_state.agent = build_payment_agent()
+if "pending_fallback" not in st.session_state:
+    st.session_state.pending_fallback = None
+
+
+def handle_payment_result(result, initial_state, total):
+    st.session_state.balances = result["balances"]
+
+    if result["status"] == "SUCCESS":
+        st.success(result["user_notification"])
+        st.session_state.orders.insert(
+            0,
+            {
+                "txn_id": result["transaction_id"],
+                "amount": total,
+                "rail": result["current_rail"],
+                "items": len(st.session_state.cart),
+            },
+        )
+        st.session_state.cart = []
+    elif result["status"] == "REQUIRES_USER_ACTION" and result.get("permission_required_rail"):
+        proposed_rail = result["permission_required_rail"]
+        pending_state = dict(initial_state)
+        pending_state["balances"] = dict(result["balances"])
+        pending_state["tried_rails"] = list(result["tried_rails"])
+        st.session_state.pending_fallback = {
+            "initial_state": pending_state,
+            "rail": proposed_rail,
+        }
+        st.warning(result["user_notification"])
+    else:
+        st.error(result["user_notification"])
+
+    if result.get("llm_diagnosis"):
+        st.warning(f"**LLM Root-Cause Diagnosis:** {result['llm_diagnosis']}")
+
+    with st.expander("🔍 View Autonomous Routing Trace", expanded=True):
+        for step in result["audit_log"]:
+            st.code(step, language="text")
 
 # ==============================================================================
 # Sidebar: Live Balances & Guardrail Simulator
 # ==============================================================================
 with st.sidebar:
     st.header("💳 Wallet & Rail Balances")
-    st.caption("Adjust balances to test automatic fallback routing (`CARD → UPI → WALLET`).")
+    st.caption("Adjust balances to test routing guardrails. Fallbacks require your approval.")
 
     st.session_state.balances["CARD"] = st.number_input(
         "Card Available Balance (₹)", min_value=0.0, value=float(st.session_state.balances["CARD"]), step=100.0
@@ -42,7 +80,8 @@ with st.sidebar:
     st.divider()
     st.header("🛡️ Payment Guardrails")
     st.markdown(f"- **Max Order Limit:** ₹{MAX_TXN_LIMIT:,.2f}")
-    st.markdown("- **Auto-Fallback Order:** `CARD → UPI → WALLET`")
+    st.markdown("- **Fallback Order:** `CARD → UPI → WALLET`")
+    st.markdown("- **Customer Approval:** Required before every rail switch")
     simulate_issue = st.selectbox(
         "Simulate Gateway Fault",
         options=["NONE", "GATEWAY_TIMEOUT", "UNMAPPED_CARD_ERROR"],
@@ -97,6 +136,30 @@ with col_checkout:
         cvv = st.text_input("Card CVV (3 digits)", value="123", type="password", max_chars=3)
         upi_id = st.text_input("Fallback UPI ID", value="reader@okaxis")
 
+        if st.session_state.pending_fallback:
+            proposed_rail = st.session_state.pending_fallback["rail"]
+            st.warning(
+                f"Customer permission required: route this payment to **{proposed_rail}**?"
+            )
+            approve_col, deny_col = st.columns(2)
+            if approve_col.button(
+                f"Approve routing to {proposed_rail}",
+                type="primary",
+                use_container_width=True,
+            ):
+                pending = st.session_state.pending_fallback
+                st.session_state.pending_fallback = None
+                approved_state = dict(pending["initial_state"])
+                approved_state["current_rail"] = pending["rail"]
+                approved_state["retry_count"] = 0
+                with st.spinner(f"Completing payment via approved {pending['rail']} rail..."):
+                    approved_result = st.session_state.agent.invoke(approved_state)
+                handle_payment_result(approved_result, approved_state, total)
+            if deny_col.button("Cancel / Do not route", use_container_width=True):
+                st.session_state.pending_fallback = None
+                st.info("Payment was not routed. No additional payment method was used.")
+                st.rerun()
+
         if st.button(f"Pay ₹{total:,.2f}", type="primary", use_container_width=True):
             txn_id = f"ORD-{uuid.uuid4().hex[:6].upper()}"
             initial_state = {
@@ -117,36 +180,13 @@ with col_checkout:
                 "route_decision": None,
                 "llm_diagnosis": None,
                 "user_notification": None,
+                "permission_required_rail": None,
                 "audit_log": [],
             }
 
             with st.spinner("Running guardrails & payment routing agent..."):
                 result = st.session_state.agent.invoke(initial_state)
-
-            # Sync updated balances after settlement
-            st.session_state.balances = result["balances"]
-
-            if result["status"] == "SUCCESS":
-                st.success(result["user_notification"])
-                st.session_state.orders.insert(
-                    0,
-                    {
-                        "txn_id": txn_id,
-                        "amount": total,
-                        "rail": result["current_rail"],
-                        "items": len(st.session_state.cart),
-                    },
-                )
-                st.session_state.cart = []
-            else:
-                st.error(result["user_notification"])
-
-            if result.get("llm_diagnosis"):
-                st.warning(f"**LLM Root-Cause Diagnosis:** {result['llm_diagnosis']}")
-
-            with st.expander("🔍 View Autonomous Routing Trace", expanded=True):
-                for step in result["audit_log"]:
-                    st.code(step, language="text")
+            handle_payment_result(result, initial_state, total)
 
 # ==============================================================================
 # Order History
